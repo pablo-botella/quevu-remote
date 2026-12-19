@@ -96,7 +96,7 @@ func ParseGrant(line string) (Grant, error) {
 	}
 	copy(g.Hash[:], hash)
 	if len(f) == 4 {
-		if g.Expires, err = parseMoment(f[3]); err != nil {
+		if g.Expires, err = parseEnd(f[3]); err != nil {
 			return Grant{}, fmt.Errorf("qremote: %s: %w", g.Name, err)
 		}
 	}
@@ -150,7 +150,7 @@ func (s *Grants) admit(token []byte, need string, now time.Time) (Peer, error) {
 		return p, errors.New("the token has expired")
 	}
 	if need != "" && !p.May(need) {
-		return p, fmt.Errorf("the token may not %s", need)
+		return p, fmt.Errorf("the token is not for %q", need)
 	}
 	return p, nil
 }

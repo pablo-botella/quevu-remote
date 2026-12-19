@@ -71,7 +71,7 @@ func ParseKey(line string) (Key, error) {
 	if err != nil {
 		return Key{}, fmt.Errorf("qremote: %q is not the number of a key", f[0])
 	}
-	end, err := parseMoment(f[1])
+	end, err := parseEnd(f[1])
 	if err != nil {
 		return Key{}, fmt.Errorf("qremote: key %d: %w", id, err)
 	}
@@ -83,8 +83,18 @@ func ParseKey(line string) (Key, error) {
 	return k, k.check()
 }
 
-// parseMoment reads a moment or a day.
-func parseMoment(s string) (time.Time, error) {
+// ParseEnd reads the end of a key or of a grant: a moment, as
+// 2027-03-01T00:00:00Z, or a day, as 2027-03-01, which is its first moment
+// in UTC.
+func ParseEnd(s string) (time.Time, error) {
+	t, err := parseEnd(s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("qremote: %w", err)
+	}
+	return t, nil
+}
+
+func parseEnd(s string) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t, nil
 	}

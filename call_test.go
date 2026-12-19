@@ -227,7 +227,7 @@ func TestACallThatIsNotAccepted(t *testing.T) {
 
 	t.Run("a token that may not", func(t *testing.T) {
 		_, err := p.caller(t, "view", srv).Client().Get(url)
-		refusedWith(t, err, true, "may not operate")
+		refusedWith(t, err, true, `not for "operate"`)
 		if r := p.lastRefusal(t); r.Name != "the-view" || r.Path != "/operate" || r.Addr == "" {
 			t.Errorf("the acceptor was told %+v", r)
 		}
