@@ -485,3 +485,71 @@ func TestTheServerOfItsOwn(t *testing.T) {
 		t.Fatalf("the server ended with %v", err)
 	}
 }
+
+// An acceptor that starts again remembers nothing of the calls that the
+// one before it took, so it takes none that says it was made before it
+// started.
+func TestACallFromBeforeTheAcceptorStarted(t *testing.T) {
+	p := newPair(t)
+	var calls atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) })
+	srv := tlsServer(p.acceptor.Handler(h, View))
+	defer srv.Close()
+	road := &spy{base: srv.Client().Transport}
+	get := func(client *http.Client, url string) error {
+		resp, err := client.Get(url)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return errors.New(resp.Status)
+		}
+		return nil
+	}
+	if err := get(&http.Client{Transport: p.caller(t, "view", srv).Transport(road)}, srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The program stops and starts again: the same keys, the same list of
+	// who may call, and nothing remembered.
+	time.Sleep(5 * time.Millisecond)
+	again := &Acceptor{Keys: p.acceptor.Keys, Grants: p.acceptor.Grants, Refused: p.acceptor.Refused}
+	srv2 := tlsServer(again.Handler(h, View))
+	defer srv2.Close()
+	req, _ := http.NewRequest(http.MethodPost, srv2.URL+"/", bytes.NewReader(road.body))
+	req.Header.Set("Content-Type", contentType)
+	resp, err := srv2.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(sealed) < answerHead || sealed[len(magic)] != kindRefuse {
+		t.Fatalf("the copy: %d %q", resp.StatusCode, sealed)
+	}
+	if r := p.lastRefusal(t); !strings.Contains(r.Reason, "before this end started") || r.Name != "the-view" {
+		t.Fatalf("the acceptor was told %+v", r)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the handler ran %d times", n)
+	}
+
+	// A call made now is taken.
+	c := p.caller(t, "view", srv2)
+	if err := get(c.Client(), srv2.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	// A caller whose clock runs behind is told to call again...
+	c.clock = func() time.Time { return time.Now().Add(-time.Minute) }
+	refusedWith(t, get(c.Client(), srv2.URL+"/"), true, "before this end started")
+	p.lastRefusal(t)
+	// ...until this end has been there for longer than that.
+	again.since = again.since.Add(-2 * time.Minute)
+	if err := get(c.Client(), srv2.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Fatalf("the handler ran %d times", n)
+	}
+}

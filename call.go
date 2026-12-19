@@ -215,6 +215,16 @@ type Acceptor struct {
 
 	clock clock
 	seen  seen
+	begin sync.Once
+	since time.Time // when it began to take calls, by its own clock
+}
+
+// began is the moment this acceptor began to take calls: the first time
+// it was asked for a handler. What it remembers of the calls it took
+// starts there.
+func (a *Acceptor) began() time.Time {
+	a.begin.Do(func() { a.since = a.clock.now().Truncate(time.Millisecond) })
+	return a.since
 }
 
 func (a *Acceptor) window() time.Duration {
@@ -254,7 +264,14 @@ func PeerOfRequest(r *http.Request) (Peer, bool) {
 //
 // What is not a call sealed by a Caller with a key in force never
 // reaches next.
+//
+// A call is taken once: the acceptor remembers the ones it took, and one
+// that arrives again is refused. It remembers them since it began, so a
+// call that says it was made before that is refused as well, and is to
+// be made again: it could be a copy of one that an acceptor that ran
+// before this one took.
 func (a *Acceptor) Handler(next http.Handler, need string) http.Handler {
+	a.began()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.serveCall(w, r, next, need) })
 }
 
@@ -341,6 +358,11 @@ func (a *Acceptor) serveCall(w http.ResponseWriter, r *http.Request, next http.H
 	name = peer.Name
 	if err != nil {
 		refuse(err.Error())
+		return
+	}
+	if since := a.began(); at.Before(since) {
+		// Nothing is remembered from before: it could be a copy.
+		refuse(fmt.Sprintf("the call says it was made %s before this end started, which cannot know whether it was taken already: make it again", since.Sub(at).Round(time.Millisecond)))
 		return
 	}
 	if !a.seen.add(salt, at.Add(a.window()), now) {

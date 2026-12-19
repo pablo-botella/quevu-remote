@@ -160,7 +160,13 @@ who, ok := qremote.PeerOfRequest(r) // who.Name, who.Can, who.May("operate"), wh
   again is refused; one whose moment is more than `Acceptor.Window` away
   (five minutes) is refused too. So the clocks of the two machines must
   be within that of each other, and the refusal says so when they are
-  not.
+  not. Only the arrival of the call is timed: its answer may take as long
+  as it needs.
+- **An acceptor remembers the calls it took since it started**, and no
+  further back. So a call that says it was made before that is refused
+  too, and is to be made again: for a moment after an acceptor starts, a
+  caller whose clock runs behind it is told to call again. See "A call
+  sent again" below for what this does not cover.
 - **A call is taken where it was made to.** The path is inside the seal,
   and a call that arrives at another address is refused. If something in
   front takes away the start of the path before the request arrives, as
@@ -281,9 +287,10 @@ of the program.
 
 **Without HTTPS**, only when it is asked for: `Server.Plain` and
 `Caller.Plain`. It is for a machine that has the HTTPS in front, in a
-proxy of its own. What travels is still sealed and nobody can change it
-or send it again, but anybody on the way sees which addresses are called,
-when and how much it weighs, and can cut it.
+proxy of its own. What travels is still sealed and nobody can read it or
+change it, but anybody on the way sees which addresses are called, when
+and how much it weighs, can cut it, and can copy a call to send it again
+(see "A call sent again").
 
 **A certificate nobody else vouches for** works: give the caller a
 `tls.Config` that trusts it in `Caller.TLS`.
@@ -293,8 +300,20 @@ when and how much it weighs, and can cut it.
 - **Whoever is in the middle** and opens the HTTPS, a proxy, a tunnel of
   somebody else, a certificate that should not have been given: it sees
   the address that is called, when, and how much travels. It does not see
-  the request nor the answer, nor the token, and it cannot change them,
-  send them again or answer in the place of the other end.
+  the request nor the answer, nor the token, and it cannot change them
+  nor answer in the place of the other end. It can copy a call and send
+  it again.
+- **A call sent again** is refused by the acceptor that took it, for as
+  long as that acceptor runs, and its answer could not be read anyway.
+  Two cases are not covered. An acceptor that starts again refuses the
+  calls made before it started, by what each one says; one made in its
+  last moments by a caller whose clock runs ahead, by more than the time
+  the acceptor was stopped, would be taken again. And two machines that
+  accept with the same keys at the same path each remember their own
+  calls: a copy of a call made to one is taken by the other, within the
+  five minutes. Where a call taken twice would do harm, give it a number
+  of its own that the handler can recognize, or use a stream: a stream
+  cannot be sent again.
 - **Whoever has a shared key** can talk to the acceptor, and can pass for
   it before a caller. It still needs a token to be accepted. A key that
   has leaked is taken out with `Keyring.Set` on both machines; that is

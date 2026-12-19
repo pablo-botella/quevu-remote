@@ -44,6 +44,10 @@ Rules of the code that a change must keep:
   clear and told little; after, everything is sealed.
 - Nothing that is not sealed by a key in force, with a token that may,
   reaches a handler or `Accept`.
+- A call is taken once. What an acceptor remembers of the calls it took
+  starts when it did (`began`), so it takes none that says it was made
+  before that. The README says what this leaves open ("A call sent
+  again"): do not write that a call cannot be sent again.
 - Once a stream runs only its `writer` sends on it, and whoever reads
   never does, not even the answer to a ping: with the road full both
   ways each end would wait for the other to read. There is a test for it.
