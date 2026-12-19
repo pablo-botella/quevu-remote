@@ -347,6 +347,7 @@ the pings they get.
 | Windows | Tested, with the race detector |
 | Linux | Tested, with the race detector |
 | macOS | Not tried |
+| Android | Tested: as a program on Android 8 and 16 (x86_64 emulators), and inside an app on Android 16 (an arm64 phone) |
 
 The WebSocket is written for this package alone, so its tests try it
 against others: the client of Node, when there is a `node` at hand, and
