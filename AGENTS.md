@@ -38,6 +38,9 @@ Rules of the code that a change must keep:
   clear and told little; after, everything is sealed.
 - Nothing that is not sealed by a key in force, with a token that may,
   reaches a handler or `Accept`.
+- Once a stream runs only its `writer` sends on it, and whoever reads
+  never does, not even the answer to a ping: with the road full both
+  ways each end would wait for the other to read. There is a test for it.
 - The end of a stream is a sealed message. A close of the WebSocket or of
   the connection without it is an error for whoever reads.
 
@@ -197,13 +200,17 @@ conn, err := caller.Dial(ctx, "https://www.example.com:8443/panel")
   error: nobody in between can make a stream look finished when it is
   not.
 - **`Close` waits a moment**, two seconds at most, for the other end to
-  have read what was sent.
+  have read what was sent. A stream that is cut before that, by this end
+  or by anything on the way, does not look finished at the other.
 - **Each end says it is there every twenty seconds**, so that nothing on
   the way closes a stream for being quiet, and one that hears nothing for
   a minute takes the other for gone.
-- `Read` has deadlines of its own (`SetReadDeadline`); a `Write` that
-  times out leaves the stream unusable, as with any connection that is
-  sealed.
+- **`Write` returns when the stream has taken what it was given**, not
+  when it has arrived, as with any connection. `Close` sends what was
+  still in hand before it says goodbye.
+- **`Read` and `Write` have their deadlines**, as any `net.Conn`, and one
+  that runs out breaks nothing: what `Write` said it had written will
+  arrive, and the rest can be written again.
 - A stream that was accepted goes on until it is closed, also if its key
   or its token ends in the meantime.
 

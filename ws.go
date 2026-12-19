@@ -57,6 +57,11 @@ type wsConn struct {
 	wmu  sync.Mutex
 	wbuf []byte
 	mask *rand.ChaCha8
+
+	// answer, if it is set, is given what has to be answered, the pong of
+	// a ping and the close of a close, for somebody else to send it: only
+	// whoever reads calls it, and it must not wait.
+	answer func(op byte, payload []byte)
 }
 
 func newWS(conn net.Conn, pending []byte, client bool) *wsConn {
@@ -96,6 +101,15 @@ func maskBytes(key [4]byte, b []byte) {
 	for i := range b {
 		b[i] ^= key[i&3]
 	}
+}
+
+// cut closes the connection at once, without the goodbye of TLS, which
+// would wait for a road that may be full.
+func (w *wsConn) cut() {
+	if t, ok := w.conn.(*tls.Conn); ok {
+		t.NetConn().Close()
+	}
+	w.conn.Close()
 }
 
 // writeFrame sends one whole message, or a ping, a pong or the close.
@@ -182,12 +196,18 @@ func (w *wsConn) readMessage(max int) ([]byte, error) {
 			}
 			switch op {
 			case opPing:
-				if err := w.writeFrame(opPong, ctl); err != nil {
+				if w.answer != nil {
+					w.answer(opPong, ctl)
+				} else if err := w.writeFrame(opPong, ctl); err != nil {
 					return nil, err
 				}
 			case opPong:
 			case opClose:
-				w.writeFrame(opClose, ctl[:min(len(ctl), 2)])
+				if ctl = ctl[:min(len(ctl), 2)]; w.answer != nil {
+					w.answer(opClose, ctl)
+				} else {
+					w.writeFrame(opClose, ctl)
+				}
 				return nil, errWSClosed
 			default:
 				return nil, wsError("an unknown frame")

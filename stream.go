@@ -34,16 +34,31 @@ var errSeal = errors.New("qremote: what arrived was not sealed by the other end"
 // When the other end closes, Read gives io.EOF. If the stream is cut by
 // anything else it gives another error: io.ErrUnexpectedEOF, or what the
 // network said.
+//
+// Read and Write have their deadlines, and one that runs out leaves the
+// stream as it was: what Write said it had written will arrive, and the
+// rest can be written again.
 type Conn struct {
 	ws   *wsConn
 	peer Peer // who called, at the end that accepted
 	from bool // peer is set
 
-	send cipher.AEAD
-	smu  sync.Mutex // one message at a time, in the order of their numbers
-	sseq uint64
-	sbuf []byte
-	serr error
+	// Once the stream runs only writer sends, and Write hands it the
+	// pieces: whoever reads never waits for whoever writes.
+	send   cipher.AEAD
+	sseq   uint64
+	sbuf   []byte
+	smu    sync.Mutex    // one Write at a time
+	out    chan []byte   // a piece for writer to seal and send
+	sealed chan struct{} // writer has sealed it and no longer needs it
+	pongs  chan []byte   // the answer to a ping of the other end
+	echo   chan []byte   // the answer to its close
+	bye    chan struct{} // closed by Close: say goodbye and end
+	wrote  chan struct{} // closed when writer has ended
+	wfail  chan struct{} // closed if nothing more can be sent: serr says why
+	serr   error
+	said   bool // the goodbye went out
+	wdead  deadline
 
 	recv  cipher.AEAD
 	rseq  uint64
@@ -59,25 +74,41 @@ type Conn struct {
 }
 
 func newConn(ws *wsConn, send, recv cipher.AEAD) *Conn {
-	return &Conn{ws: ws, send: send, recv: recv, in: make(chan []byte, 4), rdead: makeDeadline(), done: make(chan struct{}), pumped: make(chan struct{})}
+	return &Conn{
+		ws: ws, send: send, recv: recv,
+		out: make(chan []byte), sealed: make(chan struct{}, 1),
+		pongs: make(chan []byte, 1), echo: make(chan []byte, 1),
+		bye: make(chan struct{}), wrote: make(chan struct{}), wfail: make(chan struct{}),
+		wdead: makeDeadline(),
+		in:    make(chan []byte, 4), rdead: makeDeadline(),
+		done: make(chan struct{}), pumped: make(chan struct{}),
+	}
 }
 
 // start lets the stream run, once the two ends have agreed.
 func (c *Conn) start() {
 	c.ws.conn.SetDeadline(time.Time{})
 	c.ws.idle.limit = idleTime
+	c.ws.answer = c.answer
 	go c.pump()
-	go c.keepAlive()
+	go c.writer()
 }
 
-// sendMessage seals one message and sends it. The caller holds smu.
-func (c *Conn) sendMessage(kind byte, data []byte) error {
+// seal makes the next message of this end. What it returns is good until
+// the next one is made.
+func (c *Conn) seal(kind byte, data []byte) []byte {
 	b := append(c.sbuf[:0], kind)
 	b = append(b, data...)
 	b = c.send.Seal(b[:0], streamNonce(c.sseq), b, nil)
 	c.sseq++
 	c.sbuf = b[:0]
-	return c.ws.writeFrame(opBinary, b)
+	return b
+}
+
+// sendMessage seals one message and sends it. It is for whoever sends at
+// the moment: the one that opens the stream, and then writer.
+func (c *Conn) sendMessage(kind byte, data []byte) error {
+	return c.ws.writeFrame(opBinary, c.seal(kind, data))
 }
 
 // readOne waits for one message and opens it.
@@ -102,14 +133,25 @@ func (c *Conn) readOne(max int) ([]byte, error) {
 // other end is in what arrives.
 func (c *Conn) pump() {
 	defer close(c.pumped)
-	c.rerr = c.receive()
+	err := c.receive()
+	if err != io.EOF {
+		select {
+		case <-c.wfail:
+			// It was writer that could not go on, and closed: say why.
+			if c.serr != errWSClosed {
+				err = c.serr
+			}
+		default:
+		}
+	}
+	c.rerr = err
 	close(c.in)
-	if c.rerr != io.EOF {
+	if err != io.EOF {
 		select {
 		case <-c.done: // Close is at it
 		default:
 			// Nothing more can be done with it.
-			c.ws.conn.Close()
+			c.ws.cut()
 		}
 	}
 }
@@ -150,19 +192,67 @@ func (c *Conn) receive() error {
 	}
 }
 
-// keepAlive says now and then that this end is there, so that nothing on
-// the way closes a stream for being quiet.
-func (c *Conn) keepAlive() {
+// answer leaves for writer what the WebSocket owes the other end: the
+// answer to a ping, or to its close. Whoever reads must not send: with
+// the road full both ways, each end would wait for the other to read.
+func (c *Conn) answer(op byte, p []byte) {
+	ch := c.pongs
+	if op == opClose {
+		ch = c.echo
+	}
+	for {
+		select {
+		case ch <- p:
+			return
+		default:
+		}
+		// One was still waiting: the last is the one that counts.
+		select {
+		case <-ch:
+		default:
+		}
+	}
+}
+
+// writer is the only one that sends once the stream runs: the pieces that
+// Write hands it, a ping now and then so that nothing on the way closes a
+// stream for being quiet, what the WebSocket owes, and the goodbye.
+func (c *Conn) writer() {
+	defer close(c.wrote)
 	t := time.NewTicker(pingEvery)
 	defer t.Stop()
 	for {
+		var err error
 		select {
-		case <-c.done:
-			return
+		case p := <-c.out:
+			b := c.seal(frameData, p)
+			c.sealed <- struct{}{}
+			err = c.ws.writeFrame(opBinary, b)
+		case p := <-c.pongs:
+			err = c.ws.writeFrame(opPong, p)
 		case <-t.C:
-			if c.ws.writeFrame(opPing, nil) != nil {
-				return
+			err = c.ws.writeFrame(opPing, nil)
+		case p := <-c.echo:
+			// The other end has closed: after the answer nothing is sent.
+			c.ws.writeFrame(opClose, p)
+			err = errWSClosed
+		case <-c.bye:
+			c.said = c.sendMessage(frameEnd, nil) == nil &&
+				c.ws.writeFrame(opClose, []byte{0x03, 0xE8}) == nil
+			return
+		}
+		if err != nil {
+			c.serr = err
+			close(c.wfail)
+			if err != errWSClosed {
+				select {
+				case <-c.done: // Close is at it
+				default:
+					// A message cut half way: nothing more can be done with it.
+					c.ws.cut()
+				}
 			}
+			return
 		}
 	}
 }
@@ -198,29 +288,41 @@ func (c *Conn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Write hands what it is given to writer, in pieces, and returns when the
+// last one is taken: like any connection, that it was written does not
+// say that it has arrived.
 func (c *Conn) Write(p []byte) (int, error) {
 	c.smu.Lock()
 	defer c.smu.Unlock()
-	select {
-	case <-c.done:
-		return 0, net.ErrClosed
-	default:
-	}
-	if c.serr != nil {
-		return 0, c.serr
-	}
 	n := 0
-	for len(p) > 0 {
-		chunk := p[:min(len(p), maxChunk)]
-		if err := c.sendMessage(frameData, chunk); err != nil {
-			// A message cut half way: nothing more can be sent.
-			c.serr = err
-			return n, err
+	for {
+		// What stops a Write comes before what lets it go on.
+		select {
+		case <-c.done:
+			return n, net.ErrClosed
+		case <-c.wfail:
+			return n, c.serr
+		case <-c.wdead.wait():
+			return n, os.ErrDeadlineExceeded
+		default:
 		}
-		n += len(chunk)
-		p = p[len(chunk):]
+		if len(p) == 0 {
+			return n, nil
+		}
+		chunk := p[:min(len(p), maxChunk)]
+		select {
+		case c.out <- chunk:
+			<-c.sealed // writer keeps nothing of p
+			n += len(chunk)
+			p = p[len(chunk):]
+		case <-c.done:
+			return n, net.ErrClosed
+		case <-c.wfail:
+			return n, c.serr
+		case <-c.wdead.wait():
+			return n, os.ErrDeadlineExceeded
+		}
 	}
-	return n, nil
 }
 
 // Close ends the stream and tells the other end, which answers when it
@@ -229,24 +331,31 @@ func (c *Conn) Write(p []byte) (int, error) {
 func (c *Conn) Close() error {
 	c.once.Do(func() {
 		close(c.done)
-		// A Write that is waiting gives up soon, and the goodbye has as long.
-		c.ws.conn.SetWriteDeadline(time.Now().Add(closeTime))
-		c.smu.Lock()
-		said := c.serr == nil && c.sendMessage(frameEnd, nil) == nil &&
-			c.ws.writeFrame(opClose, []byte{0x03, 0xE8}) == nil
-		c.serr = net.ErrClosed
+		// What writer has in hand has this long, and so have the goodbye
+		// and its answer.
+		limit := time.Now().Add(closeTime)
+		c.ws.conn.SetWriteDeadline(limit)
+		c.smu.Lock() // a Write that was waiting has given up
+		close(c.bye)
 		c.smu.Unlock()
-		if said {
+		<-c.wrote
+		heard := false
+		if c.said {
 			// Closing before the other end has read everything could take
 			// from it what was still on the way.
-			wait := time.NewTimer(closeTime)
+			wait := time.NewTimer(time.Until(limit))
 			select {
 			case <-c.pumped:
+				heard = true
 			case <-wait.C:
 			}
 			wait.Stop()
 		}
-		c.ws.conn.Close()
+		if heard {
+			c.ws.conn.Close()
+		} else {
+			c.ws.cut()
+		}
 	})
 	return nil
 }
@@ -256,7 +365,8 @@ func (c *Conn) RemoteAddr() net.Addr { return c.ws.conn.RemoteAddr() }
 
 func (c *Conn) SetDeadline(t time.Time) error {
 	c.rdead.set(t)
-	return c.ws.conn.SetWriteDeadline(t)
+	c.wdead.set(t)
+	return nil
 }
 
 func (c *Conn) SetReadDeadline(t time.Time) error {
@@ -264,7 +374,10 @@ func (c *Conn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *Conn) SetWriteDeadline(t time.Time) error { return c.ws.conn.SetWriteDeadline(t) }
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	c.wdead.set(t)
+	return nil
+}
 
 // PeerOfConn says who is at the other end of a stream that a Listener
 // accepted.
@@ -276,7 +389,7 @@ func PeerOfConn(conn net.Conn) (Peer, bool) {
 	return c.peer, true
 }
 
-// deadline is a moment after which a Read gives up.
+// deadline is a moment after which a Read, or a Write, gives up.
 type deadline struct {
 	mu     sync.Mutex
 	timer  *time.Timer

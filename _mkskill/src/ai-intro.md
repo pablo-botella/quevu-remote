@@ -44,6 +44,9 @@ Rules of the code that a change must keep:
   clear and told little; after, everything is sealed.
 - Nothing that is not sealed by a key in force, with a token that may,
   reaches a handler or `Accept`.
+- Once a stream runs only its `writer` sends on it, and whoever reads
+  never does, not even the answer to a ping: with the road full both
+  ways each end would wait for the other to read. There is a test for it.
 - The end of a stream is a sealed message. A close of the WebSocket or of
   the connection without it is an error for whoever reads.
 

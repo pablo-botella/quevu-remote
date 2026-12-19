@@ -176,14 +176,14 @@ func TestAStreamThatIsCut(t *testing.T) {
 	if _, err := io.WriteString(there, "half a"); err != nil {
 		t.Fatal(err)
 	}
+	got := make([]byte, 6)
+	if _, err := io.ReadFull(here, got); err != nil || string(got) != "half a" {
+		t.Fatalf("arrived %q, %v", got, err)
+	}
 	// The wire goes, with no goodbye from the other end.
 	there.(*Conn).ws.conn.Close()
-	got, err := io.ReadAll(here)
-	if string(got) != "half a" {
-		t.Fatalf("arrived %q", got)
-	}
-	if err == nil {
-		t.Fatal("a stream that was cut ended as one that was closed")
+	if rest, err := io.ReadAll(here); err == nil || len(rest) != 0 {
+		t.Fatalf("a stream that was cut ended as one that was closed: %q, %v", rest, err)
 	}
 
 	// A goodbye of the WebSocket is not the end either: only what comes
