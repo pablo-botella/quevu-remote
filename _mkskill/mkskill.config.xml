@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mkskill>
   <version-spec params="major:byte,minor:[0-99],build:word">
-    <version major="0" minor="0" build="0" lock="major">
-      <ts>2026-12-19T00:00:00Z</ts>
+    <version major="0" minor="0" build="1" lock="major">
+      <ts>2026-12-26T11:00:45Z</ts>
     </version>
-    <label key="title" volatile="true" default-to-ts="true">2026-12-19T00:00:00Z</label>
+    <label key="title" volatile="true" default-to-ts="true">2026-12-26T11:00:45Z</label>
     <create file="__publish.bat" git-ignore="true" eol="crlf">
 @echo off
 set TAG={$$$ version $$$}
@@ -25,5 +25,6 @@ exit /b 1
       <description>A secure channel between two machines, in Go: HTTP calls and net.Conn streams that travel inside HTTPS and are sealed again inside it with shared keys (each with a number and an end, handed over by hand), plus tokens that say who calls and what it may do. An http.RoundTripper and an http.Handler wrapper for calls, Dial and a net.Listener for streams over WebSocket, a small server of its own, and a command that makes keys and tokens. Standard library only. Use when working with github.com/pablo-botella/quevu-remote (package qremote), or when quevu-wire, quevu-forward or any other HTTP or connection-based protocol has to cross between machines.</description>
     </meta>
   </project>
-  <version-history max="10"></version-history>
+  <version-history max="10">
+    <release version="v0.0.1" ts="2026-12-26T11:00:45Z" title="2026-12-26T11:00:45Z" method="vinc-build"></release></version-history>
 </mkskill>
